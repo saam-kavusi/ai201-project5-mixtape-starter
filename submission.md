@@ -140,3 +140,29 @@ The rating service had no notification logic. The app already had a pattern for 
 I added a notification step after the rating is successfully committed. If the rater is not the original sharer, the service now creates a `song_rated` notification for `song.shared_by`. The notification body includes the rater username, song title, and score.
 
 I also kept the existing create-or-update rating behavior unchanged and preserved the guard that prevents users from notifying themselves when interacting with their own shared songs. After the change, I ran `pytest tests/`, and all 13 existing tests passed. I also checked that the change was limited to `notification_service.py` and did not refactor unrelated code.
+
+## Issue #2: Friends Listening Now shows people from yesterday
+
+### How I reproduced it
+
+I reproduced this bug with a controlled script against the seeded database. I created a listening event for aaliya, who is kenji's friend. The event was from yesterday but still within the last 24 hours. Then I called `get_friends_listening_now(kenji.id)`.
+
+The result included aaliya in kenji's "Friends Listening Now" feed even though the event was from yesterday. That confirmed the reported behavior: the feed was showing yesterday's listening activity as if it were still current.
+
+### How I found the root cause
+
+I traced the endpoint from `GET /feed/<user_id>/listening-now` in `routes/feed.py` to `feed_service.get_friends_listening_now()` in `services/feed_service.py`.
+
+Inside that service, I found that the cutoff was calculated with `datetime.now(timezone.utc) - RECENT_THRESHOLD`, where `RECENT_THRESHOLD` was `timedelta(hours=24)`. That made the feed use a rolling 24-hour window. This explained why a listening event from yesterday could still appear if it happened less than 24 hours ago.
+
+### The root cause
+
+The service treated "listening now" as "anything within the last 24 hours." That is too broad because a rolling 24-hour window can cross the calendar-day boundary. An event from yesterday evening or late yesterday night could still pass the `listened_at >= cutoff` filter and appear in the current listening-now feed.
+
+### Your fix and side-effect check
+
+I changed the cutoff to the start of the current UTC day instead of using a rolling 24-hour threshold. This means `get_friends_listening_now()` excludes yesterday's listening events while still including events from today.
+
+I preserved the existing ordering by most recent first and the deduplication behavior that shows only the most recent song per friend. I did not change `get_activity_feed()` because its docstring says it intentionally returns the most recent events regardless of when they happened.
+
+I also added regression tests in `tests/test_feed.py`. The tests check that a yesterday event within 24 hours is excluded, a today event is included, and the most recent event per friend is still selected. After the change, I ran `pytest tests/`, and all 16 tests passed.
