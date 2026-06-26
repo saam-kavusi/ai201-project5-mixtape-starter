@@ -68,3 +68,27 @@ The app is organized with a clear route-to-service pattern. Routes are thin and 
 
 # Bug Fixes / Root Cause Analysis
 
+
+## Issue #5: The last song in a playlist never shows up
+
+### How I reproduced it
+
+I reproduced this bug by running the playlist test file with `pytest tests/test_playlists.py`. Before making any code changes, two tests failed: `test_playlist_returns_all_songs` and `test_playlist_returns_songs_in_order`.
+
+The test created a playlist with five songs: Track 1 through Track 5. The expected result was that `get_playlist_songs()` would return all five songs in order. Instead, the function returned only four songs, and the ordered title list stopped at Track 4. This confirmed the reported behavior that the last song in a playlist was missing.
+
+### How I found the root cause
+
+I traced the route from `GET /playlists/<playlist_id>/songs` in `routes/playlists.py` to `playlist_service.get_playlist_songs()` in `services/playlist_service.py`. The query inside `get_playlist_songs()` already joined through `playlist_entries`, filtered by playlist ID, and ordered songs by `playlist_entries.c.position`, so the database query itself was returning the songs in the correct order.
+
+The suspicious line was the return statement: `return [song.to_dict() for song in songs[:-1]]`. Seeing the slice `songs[:-1]` made me confident this was the specific cause because Python list slicing with `[:-1]` returns every element except the final one.
+
+### The root cause
+
+The function queried the ordered playlist songs correctly, but then sliced off the last song before returning the result. In Python, `songs[:-1]` means “all songs except the last item.” Because of that, every playlist response silently dropped the final song, even though the query had retrieved it.
+
+### Your fix and side-effect check
+
+I changed the return statement from iterating over `songs[:-1]` to iterating over the full `songs` list. This keeps the existing query, ordering, filtering, and error handling intact while returning every song that was retrieved.
+
+After the change, I ran `pytest tests/test_playlists.py`. All three playlist tests passed, including the tests that check all songs are returned, songs remain in position order, and empty playlists still return an empty list.
