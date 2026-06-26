@@ -68,7 +68,6 @@ The app is organized with a clear route-to-service pattern. Routes are thin and 
 
 # Bug Fixes / Root Cause Analysis
 
-
 ## Issue #5: The last song in a playlist never shows up
 
 ### How I reproduced it
@@ -92,3 +91,28 @@ The function queried the ordered playlist songs correctly, but then sliced off t
 I changed the return statement from iterating over `songs[:-1]` to iterating over the full `songs` list. This keeps the existing query, ordering, filtering, and error handling intact while returning every song that was retrieved.
 
 After the change, I ran `pytest tests/test_playlists.py`. All three playlist tests passed, including the tests that check all songs are returned, songs remain in position order, and empty playlists still return an empty list.
+
+
+## Issue #1: My listening streak keeps resetting
+
+### How I reproduced it
+
+I reproduced this bug by running `pytest tests/test_streaks.py` before changing any code. The failing test was `test_streak_increments_on_sunday`.
+
+The test simulated a user listening on Saturday and then listening again on Sunday. The expected behavior was that the streak would increment from 1 to 2 because Sunday is the next consecutive calendar day. Instead, the streak stayed at 1, which confirmed the reported issue that the streak was resetting when it should have continued.
+
+### How I found the root cause
+
+I traced the listening flow from `POST /songs/<song_id>/listen` in `routes/songs.py` to `streak_service.record_listening_event()`, which creates a `ListeningEvent` and then calls `update_listening_streak(user, now)`.
+
+Inside `update_listening_streak`, I checked the logic that compares the current date to `user.last_listened_at`. The same-day case returned early correctly, and the skipped-day case reset the streak correctly. The suspicious line was the consecutive-day condition: `elif days_since_last == 1 and today.weekday() != 6:`. Since Python's `weekday()` returns `6` for Sunday, this condition intentionally excluded Sundays from the normal consecutive-day increment path.
+
+### The root cause
+
+The streak logic had an unnecessary Sunday exception. When the user listened on Saturday and then Sunday, `days_since_last == 1` was true, but `today.weekday() != 6` was false because Sunday is `6`. That caused the code to skip the increment branch and fall into the reset branch instead. As a result, a valid consecutive-day listen on Sunday reset the streak to 1.
+
+### Your fix and side-effect check
+
+I removed the extra `today.weekday() != 6` condition so any one-day gap increments the streak, regardless of which day of the week it is. This preserves the intended rule: consecutive calendar days increment the streak.
+
+After the change, I ran `pytest tests/test_streaks.py`. All five streak tests passed. This confirmed that Sunday now increments correctly, same-day listening still does not double count, skipped days still reset the streak, and new users still start at a streak of 1.
