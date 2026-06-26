@@ -116,3 +116,27 @@ The streak logic had an unnecessary Sunday exception. When the user listened on 
 I removed the extra `today.weekday() != 6` condition so any one-day gap increments the streak, regardless of which day of the week it is. This preserves the intended rule: consecutive calendar days increment the streak.
 
 After the change, I ran `pytest tests/test_streaks.py`. All five streak tests passed. This confirmed that Sunday now increments correctly, same-day listening still does not double count, skipped days still reset the streak, and new users still start at a streak of 1.
+
+## Issue #4: I got notified when a friend added my song to a playlist but not when they rated it
+
+### How I reproduced it
+
+I reproduced this bug with a small script against the seeded database. I used nova as the rater and had nova rate `Crown Heights Anthem`, which was originally shared by simone.
+
+Before rating the song, simone had 0 `song_rated` notifications. The call to `rate_song()` successfully saved the rating with a score of 5, but after the rating was saved, simone still had 0 `song_rated` notifications. This confirmed the reported behavior: ratings were being stored, but the original song sharer was not being notified.
+
+### How I found the root cause
+
+I traced the rating route from `POST /songs/<song_id>/rate` in `routes/songs.py` to `notification_service.rate_song()` in `services/notification_service.py`. I compared that function to the working notification path in `notification_service.add_to_playlist()`.
+
+The `add_to_playlist()` function checks whether the user adding the song is different from the original sharer, then calls `create_notification()` with a notification type and message. In contrast, `rate_song()` validated the score, looked up the song and rater, created or updated the `Rating`, committed the database session, and returned the rating without creating any notification.
+
+### The root cause
+
+The rating service had no notification logic. The app already had a pattern for notifying the original song sharer when someone else added their song to a playlist, but the equivalent notification step was missing from `rate_song()`. Because of that, rating data was saved successfully, but no `Notification` record was created for the song's original sharer.
+
+### Your fix and side-effect check
+
+I added a notification step after the rating is successfully committed. If the rater is not the original sharer, the service now creates a `song_rated` notification for `song.shared_by`. The notification body includes the rater username, song title, and score.
+
+I also kept the existing create-or-update rating behavior unchanged and preserved the guard that prevents users from notifying themselves when interacting with their own shared songs. After the change, I ran `pytest tests/`, and all 13 existing tests passed. I also checked that the change was limited to `notification_service.py` and did not refactor unrelated code.
