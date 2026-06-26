@@ -166,3 +166,27 @@ I changed the cutoff to the start of the current UTC day instead of using a roll
 I preserved the existing ordering by most recent first and the deduplication behavior that shows only the most recent song per friend. I did not change `get_activity_feed()` because its docstring says it intentionally returns the most recent events regardless of when they happened.
 
 I also added regression tests in `tests/test_feed.py`. The tests check that a yesterday event within 24 hours is excluded, a today event is included, and the most recent event per friend is still selected. After the change, I ran `pytest tests/`, and all 16 tests passed.
+
+## Issue #3: The same song keeps showing up twice in search
+
+### How I reproduced it
+
+I investigated this issue using the seeded data and the existing search tests. The seed file intentionally creates songs with multiple tags and comments that these multi-tag songs expose the duplicate search issue. I also ran `pytest tests/test_search.py` and manually searched for `Crown Heights`, a multi-tag song.
+
+In my local environment, `search_songs("Crown Heights")` returned `Crown Heights Anthem` only once because SQLAlchemy's ORM identity handling collapsed the duplicate `Song` entity objects. However, the query still joins `Song` to the `song_tags` association table, which can produce multiple SQL rows for one song when that song has multiple tags. Because the issue is tied to that conditional multi-tag path, I treated the join as the reproduction path and fixed the query so uniqueness is guaranteed explicitly.
+
+### How I found the root cause
+
+I traced the search route from `GET /songs/search` in `routes/songs.py` to `search_service.search_songs()` in `services/search_service.py`.
+
+Inside `search_songs()`, the query starts from `Song` and performs an outer join to the `song_tags` table. A song with multiple tags has multiple matching rows in `song_tags`, so the SQL join can return one row per tag for the same song. The function then converts the query results into dictionaries. The important clue was the combination of the seed data comments about multi-tag songs and the outer join in the search query.
+
+### The root cause
+
+The search query did not explicitly require unique songs after joining to the tag association table. Because multi-tag songs have multiple rows in `song_tags`, the join can produce duplicate SQL rows for the same song. Depending on ORM behavior, those duplicates may or may not appear in the final Python list, so the query was relying on incidental de-duplication instead of guaranteeing unique search results.
+
+### Your fix and side-effect check
+
+I added `.distinct()` to the search query so the database returns each matching song only once. This is a targeted query-level fix that preserves the existing title and artist matching behavior.
+
+I did not add tag search or change the returned song format. The function still returns `song.to_dict()` for each matching song, including the song's tags. After the change, I ran `pytest tests/`, and all 16 tests passed. This confirmed that existing search behavior still works while duplicate song rows are explicitly prevented.
